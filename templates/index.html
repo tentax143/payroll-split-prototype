@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payroll Split Prototype</title>
+<style>
+  :root { --ink:#1f2933; --muted:#64748b; --line:#e2e8f0; --ok:#15803d;
+          --okbg:#f0fdf4; --bad:#b91c1c; --badbg:#fef2f2; --blue:#1d4ed8; }
+  * { box-sizing:border-box; }
+  body { font-family:'Segoe UI',system-ui,Arial,sans-serif; color:var(--ink);
+         margin:0; background:#f8fafc; line-height:1.45; }
+  header { background:#0f172a; color:#fff; padding:18px 24px; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; color:#cbd5e1; font-size:13px; }
+  main { max-width:960px; margin:0 auto; padding:24px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px;
+          padding:18px 20px; margin-bottom:18px; }
+  .card h2 { margin:0 0 4px; font-size:15px; text-transform:uppercase;
+             letter-spacing:.4px; color:var(--blue); }
+  .hint { color:var(--muted); font-size:13px; margin:0 0 12px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th,td { border:1px solid var(--line); padding:6px 8px; text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  thead th { background:#f1f5f9; }
+  tr.bad td { background:var(--badbg); }
+  .num { font-variant-numeric:tabular-nums; }
+  input,button,select { font:inherit; }
+  input[type=text],input[type=number]{ padding:7px 9px; border:1px solid #cbd5e1;
+     border-radius:7px; width:140px; text-align:right; }
+  .row { display:flex; gap:14px; flex-wrap:wrap; align-items:flex-end; margin-bottom:8px; }
+  .field label { display:block; font-size:12px; color:var(--muted); margin-bottom:3px; }
+  button { background:var(--blue); color:#fff; border:0; border-radius:8px;
+           padding:9px 16px; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--blue); border:1px solid var(--blue); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .banner { border-radius:8px; padding:10px 12px; font-size:13px; margin:10px 0; }
+  .banner.ok { background:var(--okbg); color:var(--ok); border:1px solid #bbf7d0; }
+  .banner.bad { background:var(--badbg); color:var(--bad); border:1px solid #fecaca; }
+  .total-row td { font-weight:700; background:#f8fafc; }
+  .pos { color:var(--ok); } .neg { color:var(--bad); }
+  .muted { color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Payroll Split Prototype</h1>
+  <p>Upload a payroll report, give it a bank withdrawal, and get the accounting split &mdash; checked to the exact cent.</p>
+</header>
+<main>
+
+  <div class="card">
+    <h2>1 &middot; Upload payroll document</h2>
+    <p class="hint">CSV, Excel (.xlsx) or PDF, from any provider. We read the numbers and cross-check them.</p>
+    <div class="row">
+      <input type="file" id="file" accept=".csv,.xlsx,.xlsm,.pdf">
+      <button id="extractBtn">Read document</button>
+      <span id="fileNote" class="muted"></span>
+    </div>
+    <div id="extractBanner"></div>
+  </div>
+
+  <div class="card" id="registerCard" style="display:none">
+    <h2>2 &middot; What we read</h2>
+    <p class="hint">Each row is cross-checked: gross &minus; deductions should equal net pay. Mismatches are flagged in red, not guessed.</p>
+    <div id="registerTable"></div>
+  </div>
+
+  <div class="card" id="employerCard" style="display:none">
+    <h2>3 &middot; Employer taxes</h2>
+    <p class="hint">These usually sit in a separate section of the report. Enter them so the combined tax withdrawal can be split. Leave as 0 if not applicable.</p>
+    <div class="row">
+      <div class="field"><label>Employer Social Security</label><input type="number" step="0.01" id="er_ss" value="0.00"></div>
+      <div class="field"><label>Employer Medicare</label><input type="number" step="0.01" id="er_medicare" value="0.00"></div>
+      <div class="field"><label>Federal Unemployment (FUTA)</label><input type="number" step="0.01" id="er_futa" value="0.00"></div>
+      <div class="field"><label>State Unemployment (SUTA)</label><input type="number" step="0.01" id="er_suta" value="0.00"></div>
+    </div>
+  </div>
+
+  <div class="card" id="bankCard" style="display:none">
+    <h2>4 &middot; Bank withdrawal to split</h2>
+    <p class="hint">Enter the amount exactly as the bank shows it (a withdrawal is negative). We work out whether it is net pay, taxes or 401(k) by matching the amount.</p>
+    <div class="row">
+      <div class="field"><label>Bank description</label><input type="text" id="bank_desc" placeholder="e.g. PAYPRO NET PAY" style="width:220px;text-align:left"></div>
+      <div class="field"><label>Amount (USD)</label><input type="number" step="0.01" id="bank_amt" placeholder="-7374.95"></div>
+      <button id="splitBtn">Build split</button>
+    </div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <h2>5 &middot; The split</h2>
+    <div id="splitBanner"></div>
+    <div id="splitTable"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="ghost" id="csvBtn">Download CSV</button>
+      <button class="ghost" id="jsonBtn">Download JSON</button>
+    </div>
+  </div>
+
+</main>
+<script>
+let REGISTER = null;
+
+const $ = id => document.getElementById(id);
+const fmt = n => Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+
+$('file').onchange = () => { $('fileNote').textContent = $('file').files[0] ? $('file').files[0].name : ''; };
+
+$('extractBtn').onclick = async () => {
+  const f = $('file').files[0];
+  if (!f) { showBanner('extractBanner','bad','Choose a file first.'); return; }
+  $('extractBtn').disabled = true; $('extractBtn').textContent = 'Reading...';
+  const fd = new FormData(); fd.append('file', f);
+  try {
+    const r = await fetch('/extract',{method:'POST',body:fd});
+    const data = await r.json();
+    if (!r.ok) { showBanner('extractBanner','bad', data.error || 'Could not read the document.'); return; }
+    REGISTER = data;
+    renderRegister(data);
+    $('registerCard').style.display = $('employerCard').style.display = $('bankCard').style.display = 'block';
+    const probs = data.validation || [];
+    showBanner('extractBanner', probs.length ? 'bad' : 'ok',
+      probs.length ? ('Read, but ' + probs.length + ' row(s) do not reconcile - see red rows below.') :
+                     ('Read ' + data.employees.length + ' employees. Every row reconciles. ✓'));
+  } catch(e){ showBanner('extractBanner','bad','Error: '+e); }
+  finally { $('extractBtn').disabled=false; $('extractBtn').textContent='Read document'; }
+};
+
+function renderRegister(d){
+  let h = '<table><thead><tr><th>Employee</th><th>Gross</th><th>Federal</th><th>Soc Sec</th><th>Medicare</th><th>State</th><th>401(k)</th><th>Net pay</th><th>Check</th></tr></thead><tbody>';
+  for(const e of d.employees){
+    h += `<tr class="${e.net_ok?'':'bad'}"><td>${e.name}</td><td class="num">${fmt(e.gross)}</td><td class="num">${fmt(e.federal_income_tax)}</td><td class="num">${fmt(e.social_security)}</td><td class="num">${fmt(e.medicare)}</td><td class="num">${fmt(e.state_income_tax)}</td><td class="num">${fmt(e.retirement_401k)}</td><td class="num">${fmt(e.net_pay)}</td><td>${e.net_ok?'✓':'✗ ('+fmt(e.expected_net)+')'}</td></tr>`;
+  }
+  const t = d.totals;
+  h += `<tr class="total-row"><td>Total</td><td class="num">${fmt(t.gross)}</td><td class="num">${fmt(t.federal)}</td><td class="num">${fmt(t.employee_ss)}</td><td class="num">${fmt(t.employee_medicare)}</td><td class="num">${fmt(t.state)}</td><td class="num">${fmt(t.retirement_401k)}</td><td class="num">${fmt(t.net)}</td><td></td></tr>`;
+  h += '</tbody></table>';
+  $('registerTable').innerHTML = h;
+}
+
+function currentPayload(){
+  const p = JSON.parse(JSON.stringify(REGISTER));
+  p.employer_taxes = {
+    social_security: $('er_ss').value||0, medicare: $('er_medicare').value||0,
+    futa: $('er_futa').value||0, suta: $('er_suta').value||0 };
+  p.bank_amount = $('bank_amt').value;
+  p.bank_description = $('bank_desc').value;
+  return p;
+}
+
+$('splitBtn').onclick = async () => {
+  if(!$('bank_amt').value){ showBanner('splitBanner','bad','Enter the bank amount.'); $('resultCard').style.display='block'; return; }
+  const r = await fetch('/split',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(currentPayload())});
+  const d = await r.json();
+  $('resultCard').style.display='block';
+  if(!r.ok){ showBanner('splitBanner','bad', d.error||'Could not build split.'); $('splitTable').innerHTML=''; return; }
+  renderSplit(d);
+};
+
+function renderSplit(d){
+  const kindName = {net_pay:'Net pay', tax:'Taxes', '401k':'401(k) contribution', unknown:'Unknown'}[d.kind]||d.kind;
+  let h = '<table><thead><tr><th>Account</th><th>Amount (USD)</th><th>Why</th></tr></thead><tbody>';
+  for(const l of d.lines){
+    const cls = Number(l.amount)<0?'neg':'pos';
+    h += `<tr><td>${l.account}</td><td class="num ${cls}">${fmt(l.amount)}</td><td style="text-align:left">${l.why}</td></tr>`;
+  }
+  h += `<tr class="total-row"><td>Total</td><td class="num">${fmt(d.total)}</td><td style="text-align:left">must match bank ${fmt(d.bank_amount)}</td></tr></tbody></table>`;
+  $('splitTable').innerHTML = h;
+  if(d.balances) showBanner('splitBanner','ok', `Classified as ${kindName}. The split adds up to the bank amount exactly (${fmt(d.bank_amount)}). ✓`);
+  else showBanner('splitBanner','bad', (d.warnings&&d.warnings[0]) || 'The split does not match the bank amount - review before posting.');
+}
+
+async function download(fmt){
+  const r = await fetch('/export/'+fmt,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(currentPayload())});
+  const blob = await r.blob(); const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download='split.'+fmt; a.click(); URL.revokeObjectURL(url);
+}
+$('csvBtn').onclick = ()=>download('csv');
+$('jsonBtn').onclick = ()=>download('json');
+
+function showBanner(id,kind,msg){ $(id).innerHTML = `<div class="banner ${kind}">${msg}</div>`; }
+</script>
+</body>
+</html>
